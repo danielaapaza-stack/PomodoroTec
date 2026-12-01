@@ -38,15 +38,27 @@ class MainActivity : ComponentActivity() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Canal Pomodoro"
-            val descriptionText = "Notificaciones para el temporizador Pomodoro"
-            val importance = NotificationManager.IMPORTANCE_HIGH
-            val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
-                description = descriptionText
-            }
             val notificationManager: NotificationManager =
                 getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.createNotificationChannel(channel)
+
+            // Canal de AVISOS: fin de concentración / fin de descanso (suena y vibra)
+            val avisos = NotificationChannel(
+                CHANNEL_ID, "Avisos de fase", NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Avisa cuando termina la concentración o el descanso"
+                enableVibration(true)
+            }
+
+            // Canal de PROGRESO: notificación fija con la cuenta regresiva (silencioso)
+            val progreso = NotificationChannel(
+                CHANNEL_PROGRESS_ID, "Progreso del Pomodoro", NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Muestra el tiempo restante mientras el temporizador corre"
+                setShowBadge(false)
+            }
+
+            notificationManager.createNotificationChannel(avisos)
+            notificationManager.createNotificationChannel(progreso)
         }
     }
 
@@ -67,6 +79,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val CHANNEL_ID = "pomodoro_channel"
+        const val CHANNEL_PROGRESS_ID = "pomodoro_progress"
         private const val REQUEST_CODE = 1
         const val NOTIFICATION_ID = 1
     }
