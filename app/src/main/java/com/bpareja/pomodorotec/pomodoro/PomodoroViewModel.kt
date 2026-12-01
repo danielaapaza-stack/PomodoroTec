@@ -27,8 +27,8 @@ enum class Phase {
 }
 
 // Duraciones de las fases. PRUEBAS: 20 s y 10 s. REAL: 25 * 60 * 1000L y 5 * 60 * 1000L
-const val FOCUS_TIME = 20 * 1000L
-const val BREAK_TIME = 10 * 1000L
+const val FOCUS_TIME = 25 * 60 * 1000L
+const val BREAK_TIME = 5 * 60 * 1000L
 
 class PomodoroViewModel(application: Application) : AndroidViewModel(application) {
     init {
