@@ -2,6 +2,8 @@ package com.bpareja.pomodorotec.pomodoro
 
 import android.app.Application
 import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,14 +21,12 @@ import com.bpareja.pomodorotec.MainActivity
 import com.bpareja.pomodorotec.PomodoroReceiver
 import com.bpareja.pomodorotec.R
 import com.bpareja.pomodorotec.utils.DataSyncManager
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 
 enum class Phase {
     FOCUS, BREAK
 }
 
-// Duraciones de las fases. PRUEBAS: 20 s y 10 s. REAL: FOCUS_TIME y BREAK_TIME
+// Duraciones de las fases. PRUEBAS: 20 s y 10 s. REAL: 25 * 60 * 1000L y 5 * 60 * 1000L
 const val FOCUS_TIME = 20 * 1000L
 const val BREAK_TIME = 10 * 1000L
 
@@ -34,12 +34,17 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
     init {
         instance = this
     }
+
     // Singleton para acceder al ViewModel desde el BroadcastReceiver
     companion object {
         internal var instance: PomodoroViewModel? = null
         fun skipBreak() {
-            instance?.startFocusSession()  // Saltar el descanso y comenzar sesión de concentración
+            instance?.startFocusSession() // Saltar el descanso y comenzar sesión de concentración
         }
+
+        // IDs separados: una notificación fija de progreso y otra para los avisos de fin de fase
+        const val PROGRESS_NOTIFICATION_ID = 1
+        const val ALERT_NOTIFICATION_ID = 2
     }
 
     private val context = getApplication<Application>().applicationContext
@@ -51,10 +56,10 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
     private val _isRunning = MutableLiveData(false) // Estado del timer
     val isRunning: LiveData<Boolean> = _isRunning
 
-    private val _currentPhase = MutableLiveData(Phase.FOCUS)// Fase actual
+    private val _currentPhase = MutableLiveData(Phase.FOCUS) // Fase actual
     val currentPhase: LiveData<Phase> = _currentPhase
 
-    private val _isSkipBreakButtonVisible = MutableLiveData(false)// Visibilidad botón saltar
+    private val _isSkipBreakButtonVisible = MutableLiveData(false) // Visibilidad botón saltar
     val isSkipBreakButtonVisible: LiveData<Boolean> = _isSkipBreakButtonVisible
 
     private val _progress = MutableLiveData(0f) // Progreso (0-1)
@@ -63,8 +68,11 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
     // Variables de control del timer
     private var countDownTimer: CountDownTimer? = null
 
-    private var totalTimeInMillis: Long = FOCUS_TIME // Tiempo total (25 min)
-    private var timeRemainingInMillis: Long = FOCUS_TIME // Tiempo inicial para FOCUS
+    private var totalTimeInMillis: Long = FOCUS_TIME
+    private var timeRemainingInMillis: Long = FOCUS_TIME
+
+    // Contador de pomodoros completados en esta sesión de la app
+    private var pomodorosCompletados = 0
 
     // ----------- FUNCIONES PRINCIPALES ------------
 
@@ -73,10 +81,9 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
         _currentPhase.value = Phase.FOCUS
         timeRemainingInMillis = FOCUS_TIME
         totalTimeInMillis = timeRemainingInMillis
-        _timeLeft.value = "25:00"
+        _timeLeft.value = formatTime(FOCUS_TIME)
         _progress.value = 0f
         _isSkipBreakButtonVisible.value = false
-        showNotification("Inicio de Concentración", "La sesión de concentración ha comenzado.")
         startTimer()
     }
 
@@ -84,35 +91,42 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
         _currentPhase.value = Phase.BREAK
         timeRemainingInMillis = BREAK_TIME
         totalTimeInMillis = timeRemainingInMillis
-        _timeLeft.value = "05:00"
+        _timeLeft.value = formatTime(BREAK_TIME)
         _progress.value = 0f
         _isSkipBreakButtonVisible.value = true
-        showNotification("Inicio de Descanso", "La sesión de descanso ha comenzado.")
         startTimer()
     }
 
     fun startTimer() {
         countDownTimer?.cancel()
         _isRunning.value = true
+        // Notificación fija con cuenta regresiva (también se usa al reanudar)
+        showProgressNotification(paused = false)
 
         countDownTimer = object : CountDownTimer(timeRemainingInMillis, 1000) {
             override fun onTick(millisUntilFinished: Long) {
                 timeRemainingInMillis = millisUntilFinished
-                val minutes = (millisUntilFinished / 1000) / 60
-                val seconds = (millisUntilFinished / 1000) % 60
-                _timeLeft.value = String.format("%02d:%02d", minutes, seconds)
+                _timeLeft.value = formatTime(millisUntilFinished)
                 val progress = 1f - (millisUntilFinished.toFloat() / totalTimeInMillis.toFloat())
                 _progress.value = progress
 
                 // ----------- GUARDAR DATOS PARA EL WIDGET -------------
                 updateWidgetData()
             }
+
             override fun onFinish() {
                 _isRunning.value = false
                 _progress.value = 1f
                 when (_currentPhase.value) {
-                    Phase.FOCUS -> startBreakSession()
-                    Phase.BREAK -> startFocusSession()
+                    Phase.FOCUS -> {
+                        pomodorosCompletados++
+                        showPhaseEndAlert(Phase.FOCUS)
+                        startBreakSession()
+                    }
+                    Phase.BREAK -> {
+                        showPhaseEndAlert(Phase.BREAK)
+                        startFocusSession()
+                    }
                     null -> {}
                 }
             }
@@ -138,7 +152,8 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
     fun pauseTimer() {
         countDownTimer?.cancel()
         _isRunning.value = false
-        // Actualizar notificación si quieres aquí
+        // La notificación fija pasa a "En pausa" y ofrece Reanudar
+        showProgressNotification(paused = true)
     }
 
     fun resetTimer() {
@@ -147,17 +162,24 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
         _currentPhase.value = Phase.FOCUS
         timeRemainingInMillis = FOCUS_TIME
         totalTimeInMillis = timeRemainingInMillis
-        _timeLeft.value = "25:00"
+        _timeLeft.value = formatTime(FOCUS_TIME)
         _progress.value = 0f
         _isSkipBreakButtonVisible.value = false
-        // Actualizar widget aquí también si quieres
         updateWidgetData()
+        // Al terminar, se quitan las notificaciones: ya no hay nada que mostrar
+        NotificationManagerCompat.from(context).cancel(PROGRESS_NOTIFICATION_ID)
+        NotificationManagerCompat.from(context).cancel(ALERT_NOTIFICATION_ID)
+    }
+
+    private fun formatTime(millis: Long): String {
+        val minutes = (millis / 1000) / 60
+        val seconds = (millis / 1000) % 60
+        return String.format("%02d:%02d", minutes, seconds)
     }
 
     // -------------- ACTUALIZACIÓN DE WIDGET -----------------
 
     private fun updateWidgetData() {
-        // Guarda datos en SharedPreferences
         val prefs = context.getSharedPreferences("pomodoro_prefs", Context.MODE_PRIVATE)
         prefs.edit().apply {
             putString("phase", _currentPhase.value?.let { if (it == Phase.FOCUS) "Concentración" else "Descanso" } ?: "Concentración")
@@ -165,7 +187,6 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
             putInt("progress", ((1f - (timeRemainingInMillis.toFloat() / totalTimeInMillis.toFloat())) * 100).toInt())
             apply()
         }
-        // Fuerza actualización de widget
         val intent = Intent(context, com.bpareja.pomodorotec.PomodoroWidgetProvider::class.java)
         intent.action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
         val ids = AppWidgetManager.getInstance(context)
@@ -174,108 +195,131 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
         context.sendBroadcast(intent)
     }
 
-    // ----------------- NOTIFICACIÓN AVANZADA ------------------------
+    // ----------------- NOTIFICACIONES ------------------------
 
-    private fun showNotification(title: String, message: String) {
+    private fun hasNotificationPermission(): Boolean =
+        ActivityCompat.checkSelfPermission(
+            context, android.Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun openAppIntent(): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         }
-        val pendingIntent = PendingIntent.getActivity(
-            context, 0, intent, PendingIntent.FLAG_IMMUTABLE
-        )
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
 
-        val customTitle = when (_currentPhase.value) {
-            Phase.FOCUS -> "🎯 ¡Tiempo de Concentración!"
-            Phase.BREAK -> "☕ ¡Momento de Descanso!"
-            else -> title
+    private fun receiverIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, PomodoroReceiver::class.java).apply { this.action = action }
+        return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun phaseColor(phase: Phase?): Int =
+        if (phase == Phase.BREAK) Color.rgb(46, 139, 87) else Color.rgb(178, 34, 34)
+
+    /**
+     * Notificación FIJA (silenciosa) mientras corre el temporizador.
+     * Muestra una cuenta regresiva que Android actualiza solo (cronómetro),
+     * así no hay que enviar una notificación nueva cada segundo.
+     */
+    private fun showProgressNotification(paused: Boolean) {
+        if (!hasNotificationPermission()) return
+        val phase = _currentPhase.value
+        val esConcentracion = phase != Phase.BREAK
+
+        val titulo = when {
+            paused -> "⏸️ Pomodoro en pausa"
+            esConcentracion -> "🎯 Concentración en curso"
+            else -> "☕ Descanso en curso"
         }
-        val formattedTime = _timeLeft.value?.let { if (it != "00:00") it else "Finalizado" } ?: "25:00"
-        val customMessage = when (_currentPhase.value) {
-            Phase.FOCUS -> "⏰ Restan $formattedTime\n💪 ¡Mantén el enfoque!"
-            Phase.BREAK -> "⏰ Restan $formattedTime\n🧘‍♂️ ¡Relájate unos minutos!"
-            else -> message
+        val texto = when {
+            paused -> "Quedan ${formatTime(timeRemainingInMillis)}. Toca Reanudar cuando estés listo."
+            esConcentracion -> "Pomodoro #${pomodorosCompletados + 1} · Silencia distracciones"
+            else -> "Aléjate de la pantalla y estira un poco"
         }
-        val bigImage = BitmapFactory.decodeResource(
+
+        val builder = NotificationCompat.Builder(context, MainActivity.CHANNEL_PROGRESS_ID)
+            .setSmallIcon(
+                if (esConcentracion) R.drawable.baseline_center_focus_strong_24
+                else R.drawable.baseline_free_breakfast_24
+            )
+            .setContentTitle(titulo)
+            .setContentText(texto)
+            .setColor(phaseColor(phase))
+            .setContentIntent(openAppIntent())
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)      // no vuelve a sonar al actualizarse
+            .setOngoing(!paused)         // fija mientras corre; se puede descartar en pausa
+            .setSilent(true)
+            .setProgress(
+                100,
+                (100 - (timeRemainingInMillis * 100 / totalTimeInMillis)).toInt(),
+                false
+            )
+
+        if (paused) {
+            builder.addAction(R.drawable.ic_resume, "Reanudar", receiverIntent("RESUME_TIMER", 2))
+        } else {
+            // Cuenta regresiva en vivo hasta la hora de fin de la fase
+            builder.setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis() + timeRemainingInMillis)
+                .addAction(R.drawable.baseline_pause_circle_24, "Pausar", receiverIntent("PAUSE_TIMER", 1))
+        }
+        if (phase == Phase.BREAK) {
+            builder.addAction(R.drawable.ic_skip, "Saltar descanso", receiverIntent("SKIP_BREAK", 3))
+        }
+        builder.addAction(R.drawable.ic_stop, "Terminar", receiverIntent("END_TIMER", 4))
+
+        NotificationManagerCompat.from(context).notify(PROGRESS_NOTIFICATION_ID, builder.build())
+    }
+
+    /**
+     * Aviso de FIN DE FASE: este sí suena y vibra, porque el usuario
+     * necesita enterarse aunque no esté mirando el celular.
+     */
+    private fun showPhaseEndAlert(faseTerminada: Phase) {
+        if (!hasNotificationPermission()) return
+        val terminoConcentracion = faseTerminada == Phase.FOCUS
+
+        val titulo = if (terminoConcentracion) "✅ ¡Pomodoro #$pomodorosCompletados completado!"
+        else "⏰ Se acabó el descanso"
+        val texto = if (terminoConcentracion) "Buen trabajo. Tómate 5 minutos de descanso."
+        else "Vuelve a concentrarte: empieza el Pomodoro #${pomodorosCompletados + 1}."
+
+        val imagen = BitmapFactory.decodeResource(
             context.resources,
-            if (_currentPhase.value == Phase.FOCUS) R.drawable.focus_image
-            else R.drawable.break_image
+            if (terminoConcentracion) R.drawable.break_image else R.drawable.focus_image
         )
-        val style = NotificationCompat.BigPictureStyle().bigPicture(bigImage)
-
-        val notificationColor = if (_currentPhase.value == Phase.FOCUS) Color.rgb(178, 34, 34) else Color.rgb(46, 139, 87)
-
-        val vibrationPattern = if (_currentPhase.value == Phase.FOCUS)
-            longArrayOf(0, 100, 100, 100)
-        else
-            longArrayOf(0, 500, 500)
-
-        // Intents para acciones
-        val pauseIntent = Intent(context, PomodoroReceiver::class.java).apply { action = "PAUSE_TIMER" }
-        val pausePendingIntent = PendingIntent.getBroadcast(
-            context, 1, pauseIntent, PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val resumeIntent = Intent(context, PomodoroReceiver::class.java).apply { action = "RESUME_TIMER" }
-        val resumePendingIntent = PendingIntent.getBroadcast(
-            context, 2, resumeIntent, PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val skipIntent = Intent(context, PomodoroReceiver::class.java).apply { action = "SKIP_BREAK" }
-        val skipPendingIntent = PendingIntent.getBroadcast(
-            context, 3, skipIntent, PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val endIntent = Intent(context, PomodoroReceiver::class.java).apply { action = "END_TIMER" }
-        val endPendingIntent = PendingIntent.getBroadcast(
-            context, 4, endIntent, PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val progress = ((timeRemainingInMillis * 100) / totalTimeInMillis).toInt()
 
         val builder = NotificationCompat.Builder(context, MainActivity.CHANNEL_ID)
             .setSmallIcon(
-                if (_currentPhase.value == Phase.FOCUS) R.drawable.baseline_center_focus_strong_24
-                else R.drawable.baseline_free_breakfast_24
+                if (terminoConcentracion) R.drawable.baseline_free_breakfast_24
+                else R.drawable.baseline_center_focus_strong_24
             )
-            .setContentTitle(customTitle)
-            .setContentText(customMessage)
-            .setStyle(style)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(pendingIntent)
+            .setContentTitle(titulo)
+            .setContentText(texto)
+            .setLargeIcon(imagen)
+            .setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(imagen)
+                    .bigLargeIcon(null as android.graphics.Bitmap?) // oculta el ícono al expandir
+            )
+            .setColor(phaseColor(if (terminoConcentracion) Phase.BREAK else Phase.FOCUS))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setContentIntent(openAppIntent())
             .setAutoCancel(true)
-            .setColor(notificationColor)
-            .setColorized(true)
-            .setLights(notificationColor, 1000, 1000)
-            .setVibrate(vibrationPattern)
-            .setProgress(100, progress, false)
-            .setSound(
-                RingtoneManager.getDefaultUri(
-                    if (_currentPhase.value == Phase.FOCUS) RingtoneManager.TYPE_RINGTONE
-                    else RingtoneManager.TYPE_NOTIFICATION
-                )
-            )
-            // Botones
-            .addAction(R.drawable.baseline_pause_circle_24, "Pausar", pausePendingIntent)
-            .addAction(R.drawable.ic_resume, "Reanudar", resumePendingIntent)
-            .addAction(R.drawable.ic_stop, "Terminar", endPendingIntent)
+            .setVibrate(if (terminoConcentracion) longArrayOf(0, 300, 200, 300) else longArrayOf(0, 600))
+            .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            .setTimeoutAfter(60_000) // desaparece sola después de 1 minuto
 
-        if (_currentPhase.value == Phase.BREAK) {
-            builder.addAction(
-                R.drawable.ic_skip,
-                "Saltar Descanso",
-                skipPendingIntent
-            )
+        if (terminoConcentracion) {
+            builder.addAction(R.drawable.ic_skip, "Saltar descanso", receiverIntent("SKIP_BREAK", 3))
         }
 
-        with(NotificationManagerCompat.from(context)) {
-            if (ActivityCompat.checkSelfPermission(
-                    context,
-                    android.Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            ) {
-                notify(MainActivity.NOTIFICATION_ID, builder.build())
-            }
-        }
+        NotificationManagerCompat.from(context).notify(ALERT_NOTIFICATION_ID, builder.build())
     }
 }
