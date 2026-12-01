@@ -26,6 +26,10 @@ enum class Phase {
     FOCUS, BREAK
 }
 
+// Duraciones de las fases. PRUEBAS: 20 s y 10 s. REAL: FOCUS_TIME y BREAK_TIME
+const val FOCUS_TIME = 20 * 1000L
+const val BREAK_TIME = 10 * 1000L
+
 class PomodoroViewModel(application: Application) : AndroidViewModel(application) {
     init {
         instance = this
@@ -59,15 +63,15 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
     // Variables de control del timer
     private var countDownTimer: CountDownTimer? = null
 
-    private var totalTimeInMillis: Long = 25 * 60 * 1000L // Tiempo total (25 min)
-    private var timeRemainingInMillis: Long = 25 * 60 * 1000L // Tiempo inicial para FOCUS
+    private var totalTimeInMillis: Long = FOCUS_TIME // Tiempo total (25 min)
+    private var timeRemainingInMillis: Long = FOCUS_TIME // Tiempo inicial para FOCUS
 
     // ----------- FUNCIONES PRINCIPALES ------------
 
     fun startFocusSession() {
         countDownTimer?.cancel()
         _currentPhase.value = Phase.FOCUS
-        timeRemainingInMillis = 25 * 60 * 1000L
+        timeRemainingInMillis = FOCUS_TIME
         totalTimeInMillis = timeRemainingInMillis
         _timeLeft.value = "25:00"
         _progress.value = 0f
@@ -78,7 +82,7 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
 
     private fun startBreakSession() {
         _currentPhase.value = Phase.BREAK
-        timeRemainingInMillis = 5 * 60 * 1000L
+        timeRemainingInMillis = BREAK_TIME
         totalTimeInMillis = timeRemainingInMillis
         _timeLeft.value = "05:00"
         _progress.value = 0f
@@ -141,7 +145,7 @@ class PomodoroViewModel(application: Application) : AndroidViewModel(application
         countDownTimer?.cancel()
         _isRunning.value = false
         _currentPhase.value = Phase.FOCUS
-        timeRemainingInMillis = 25 * 60 * 1000L
+        timeRemainingInMillis = FOCUS_TIME
         totalTimeInMillis = timeRemainingInMillis
         _timeLeft.value = "25:00"
         _progress.value = 0f
